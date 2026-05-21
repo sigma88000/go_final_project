@@ -31,13 +31,29 @@ type errorResponse struct {
 	Error string `json:"error"`
 }
 
-func writeJSON(w http.ResponseWriter, data any) {
+func writeJSON(w http.ResponseWriter, data any, status int) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(data)
 }
 
-func writeError(w http.ResponseWriter, msg string) {
-	writeJSON(w, errorResponse{Error: msg})
+func writeError(w http.ResponseWriter, msg string, status int) {
+	writeJSON(w, errorResponse{Error: msg}, status)
+}
+
+func statusFromError(err error) int {
+	if err == nil {
+		return http.StatusOK
+	}
+
+	switch err.Error() {
+	case "invalid id", "invalid date":
+		return http.StatusBadRequest
+	case "task not found":
+		return http.StatusNotFound
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 func today() time.Time {
@@ -95,25 +111,25 @@ func taskHandler(w http.ResponseWriter, r *http.Request) {
 func addTaskHandler(w http.ResponseWriter, r *http.Request) {
 	task, err := decodeTask(r)
 	if err != nil {
-		writeError(w, "invalid json")
+		writeError(w, "invalid json", http.StatusBadRequest)
 		return
 	}
 
 	if strings.TrimSpace(task.Title) == "" {
-		writeError(w, "title is required")
+		writeError(w, "title is required", http.StatusBadRequest)
 		return
 	}
 
 	if task.Repeat != "" {
 		if _, err := NextDate(today(), today().Format(dateFormat), task.Repeat); err != nil {
-			writeError(w, err.Error())
+			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 	}
 
 	task.Date, err = parseTaskDate(task.Date, task.Repeat)
 	if err != nil {
-		writeError(w, err.Error())
+		writeError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -124,23 +140,23 @@ func addTaskHandler(w http.ResponseWriter, r *http.Request) {
 		Repeat:  task.Repeat,
 	})
 	if err != nil {
-		writeError(w, err.Error())
+		writeError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	writeJSON(w, idResponse{ID: strconv.FormatInt(id, 10)})
+	writeJSON(w, idResponse{ID: strconv.FormatInt(id, 10)}, http.StatusOK)
 }
 
 func getTaskHandler(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	if id == "" {
-		writeError(w, "id is required")
+		writeError(w, "id is required", http.StatusBadRequest)
 		return
 	}
 
 	task, err := db.GetTask(id)
 	if err != nil {
-		writeError(w, err.Error())
+		writeError(w, err.Error(), statusFromError(err))
 		return
 	}
 
@@ -150,35 +166,35 @@ func getTaskHandler(w http.ResponseWriter, r *http.Request) {
 		Title:   task.Title,
 		Comment: task.Comment,
 		Repeat:  task.Repeat,
-	})
+	}, http.StatusOK)
 }
 
 func editTaskHandler(w http.ResponseWriter, r *http.Request) {
 	task, err := decodeTask(r)
 	if err != nil {
-		writeError(w, "invalid json")
+		writeError(w, "invalid json", http.StatusBadRequest)
 		return
 	}
 
 	if strings.TrimSpace(task.ID) == "" {
-		writeError(w, "id is required")
+		writeError(w, "id is required", http.StatusBadRequest)
 		return
 	}
 	if strings.TrimSpace(task.Title) == "" {
-		writeError(w, "title is required")
+		writeError(w, "title is required", http.StatusBadRequest)
 		return
 	}
 
 	if task.Repeat != "" {
 		if _, err := NextDate(today(), today().Format(dateFormat), task.Repeat); err != nil {
-			writeError(w, err.Error())
+			writeError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 	}
 
 	task.Date, err = parseTaskDate(task.Date, task.Repeat)
 	if err != nil {
-		writeError(w, err.Error())
+		writeError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -190,27 +206,27 @@ func editTaskHandler(w http.ResponseWriter, r *http.Request) {
 		Repeat:  task.Repeat,
 	})
 	if err != nil {
-		writeError(w, err.Error())
+		writeError(w, err.Error(), statusFromError(err))
 		return
 	}
 
-	writeJSON(w, map[string]string{})
+	writeJSON(w, map[string]string{}, http.StatusOK)
 }
 
 func deleteTaskHandler(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	if id == "" {
-		writeError(w, "id is required")
+		writeError(w, "id is required", http.StatusBadRequest)
 		return
 	}
 
 	err := db.DeleteTask(id)
 	if err != nil {
-		writeError(w, err.Error())
+		writeError(w, err.Error(), statusFromError(err))
 		return
 	}
 
-	writeJSON(w, map[string]string{})
+	writeJSON(w, map[string]string{}, http.StatusOK)
 }
 
 func taskDoneHandler(w http.ResponseWriter, r *http.Request) {
@@ -221,40 +237,40 @@ func taskDoneHandler(w http.ResponseWriter, r *http.Request) {
 
 	id := r.URL.Query().Get("id")
 	if id == "" {
-		writeError(w, "id is required")
+		writeError(w, "id is required", http.StatusBadRequest)
 		return
 	}
 
 	task, err := db.GetTask(id)
 	if err != nil {
-		writeError(w, err.Error())
+		writeError(w, err.Error(), statusFromError(err))
 		return
 	}
 
 	if strings.TrimSpace(task.Repeat) == "" {
 		err = db.DeleteTask(id)
 		if err != nil {
-			writeError(w, err.Error())
+			writeError(w, err.Error(), statusFromError(err))
 			return
 		}
-		writeJSON(w, map[string]string{})
+		writeJSON(w, map[string]string{}, http.StatusOK)
 		return
 	}
 
 	next, err := NextDate(today(), task.Date, task.Repeat)
 	if err != nil {
-		writeError(w, err.Error())
+		writeError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
 	task.Date = next
 	err = db.UpdateTask(task)
 	if err != nil {
-		writeError(w, err.Error())
+		writeError(w, err.Error(), statusFromError(err))
 		return
 	}
 
-	writeJSON(w, map[string]string{})
+	writeJSON(w, map[string]string{}, http.StatusOK)
 }
 
 func tasksHandler(w http.ResponseWriter, r *http.Request) {
@@ -265,7 +281,7 @@ func tasksHandler(w http.ResponseWriter, r *http.Request) {
 
 	list, err := db.Tasks(50)
 	if err != nil {
-		writeError(w, err.Error())
+		writeError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
@@ -280,5 +296,5 @@ func tasksHandler(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, res)
+	writeJSON(w, res, http.StatusOK)
 }
